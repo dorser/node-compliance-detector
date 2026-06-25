@@ -1,0 +1,19 @@
+# Binaries
+/bin/
+/dist/*
+!/dist/.gitkeep
+/detector
+*.test
+
+# Go
+*.out
+/vendor/
+
+# Local artifacts
+*.log
+*.tmp
+
+# Editor
+.vscode/
+.idea/
+/coverage.out
