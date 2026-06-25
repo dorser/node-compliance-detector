@@ -1,0 +1,27 @@
+apiVersion: v2
+name: node-compliance-detector
+description: >-
+  Detect Kubernetes node policy drift by watching compliance-relevant files and
+  re-evaluating them, in real time, against a declarative policy. Attributes each
+  change to the responsible process via an embedded Inspektor Gadget fsnotify gadget
+  and (optionally) publishes drift as a NodeComplianceDrift NodeCondition through
+  Node Problem Detector.
+type: application
+# Chart version; bump on chart changes.
+version: 0.1.0
+# Version of the detector this chart deploys by default (used as the image tag when
+# image.tag is empty).
+appVersion: "0.1.0"
+keywords:
+  - compliance
+  - cis
+  - drift
+  - inotify
+  - ebpf
+  - inspektor-gadget
+  - node-problem-detector
+home: https://github.com/dorser/node-compliance-detector
+sources:
+  - https://github.com/dorser/node-compliance-detector
+maintainers:
+  - name: dorser

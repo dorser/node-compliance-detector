@@ -1,0 +1,27 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "node-compliance-detector.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "node-compliance-detector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: detector
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "node-compliance-detector.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: detector
+  policyTypes:
+    - Ingress
+  ingress:
+    # Allow the metrics/status port only from the configured scrapers. An empty
+    # metricsAllowedFrom renders no ingress rules, denying all ingress to the pod.
+    {{- with .Values.networkPolicy.metricsAllowedFrom }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ $.Values.detector.metricsPort }}
+    {{- end }}
+{{- end }}

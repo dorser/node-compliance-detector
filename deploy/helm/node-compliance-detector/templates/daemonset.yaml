@@ -1,0 +1,142 @@
+{{- $statusDir := .Values.detector.statusFile | default "/var/lib/node-compliance/status" | dir -}}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "node-compliance-detector.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "node-compliance-detector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: detector
+spec:
+  selector:
+    matchLabels:
+      {{- include "node-compliance-detector.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: detector
+  template:
+    metadata:
+      labels:
+        {{- include "node-compliance-detector.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: detector
+      annotations:
+        prometheus.io/port: {{ .Values.detector.metricsPort | quote }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "node-compliance-detector.serviceAccountName" . }}
+      # See host processes so the embedded fsnotify gadget attributes changes to the
+      # real actor PID/command on the node.
+      hostPID: true
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: detector
+          image: {{ include "node-compliance-detector.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --policy=/etc/node-compliance/policy.yaml
+            - --metrics-addr=:{{ .Values.detector.metricsPort }}
+            - --log-format={{ .Values.detector.logFormat }}
+            - --enrich-actor={{ .Values.detector.enrichActor }}
+            # The upstream fsnotify gadget, bundled into this image (make image-bundled)
+            # and loaded from the archive below, so no registry access is needed.
+            - --fsnotify-gadget-image={{ .Values.gadget.image }}
+            {{- if .Values.gadget.archive }}
+            - --gadget-archive={{ .Values.gadget.archive }}
+            {{- end }}
+            {{- if .Values.gadget.allowRegistryPull }}
+            - --allow-gadget-registry-pull
+            {{- end }}
+            {{- if .Values.detector.statusFile }}
+            # Publish the node verdict for Node Problem Detector to read.
+            - --status-file={{ .Values.detector.statusFile }}
+            {{- end }}
+            {{- range .Values.detector.extraArgs }}
+            - {{ . }}
+            {{- end }}
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.detector.metricsPort }}
+          {{- with .Values.detector.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          {{- with .Values.detector.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            # Kernel BTF for CO-RE eBPF relocation.
+            - name: btf
+              mountPath: /sys/kernel/btf
+              readOnly: true
+            - name: bpffs
+              mountPath: /sys/fs/bpf
+            # Monitored node files, mounted READ-ONLY: the detector never writes to
+            # the files it watches. inotify still fires for host-side modifications
+            # because marks are inode-based and shared across the bind mount.
+            {{- range .Values.detector.hostMounts }}
+            - name: {{ .name }}
+              mountPath: {{ .path }}
+              readOnly: true
+            {{- end }}
+            - name: policy
+              mountPath: /etc/node-compliance
+              readOnly: true
+            # The detector's own writable storage for the status file (NOT a monitored
+            # path), so writing it never triggers an inotify event.
+            - name: compliance-status
+              mountPath: {{ $statusDir }}
+      volumes:
+        - name: btf
+          hostPath:
+            path: /sys/kernel/btf
+            type: Directory
+        - name: bpffs
+          hostPath:
+            path: /sys/fs/bpf
+            type: DirectoryOrCreate
+        {{- range .Values.detector.hostMounts }}
+        - name: {{ .name }}
+          hostPath:
+            path: {{ .path }}
+            type: Directory
+        {{- end }}
+        - name: policy
+          configMap:
+            name: {{ include "node-compliance-detector.fullname" . }}-policy
+        - name: compliance-status
+          hostPath:
+            path: {{ $statusDir }}
+            type: DirectoryOrCreate

@@ -1,0 +1,123 @@
+# Partial CIS Kubernetes Benchmark policy - node-local file checks only.
+#
+# This is an ILLUSTRATIVE SUBSET, not full benchmark coverage: it implements only the
+# bounded, node-local file, permission, ownership, and content checks the detector can
+# watch in real time (a few Section 1 control-plane and Section 4 worker-node/kubelet
+# file items). It complements, and does not replace, a full scanner such as kube-bench.
+#
+# Target benchmark: CIS Kubernetes Benchmark v2.0.1 (2026).
+# NOTE: the rule IDs below still use the legacy v1.x numbering (e.g. 4.1.1, 4.2.4); the
+# v2.0 line renumbered the recommendations, so these IDs are provisional and must be
+# reconciled against the official v2.0.1 items. Targets are evaluated as they exist on
+# a kubeadm/kind node.
+apiVersion: compliance.dorser.dev/v1alpha1
+metadata:
+  standard: "CIS Kubernetes Benchmark"
+  version: "v2.0.1"
+  coverage: "partial (node-local file checks only)"
+  scope: "node-local files"
+
+rules:
+  # --- 4.1 Worker node configuration files -------------------------------------
+  - id: cis-4.1.1
+    title: "kubelet service file permissions are 600 or more restrictive"
+    target: /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
+    type: file
+    checks:
+      exists: true
+      mode_max: "0600"
+      owner: root
+      group: root
+
+  - id: cis-4.1.5
+    title: "kubelet.conf kubeconfig permissions are 600 or more restrictive"
+    target: /etc/kubernetes/kubelet.conf
+    type: file
+    checks:
+      exists: true
+      mode_max: "0600"
+      owner: root
+      group: root
+
+  - id: cis-4.1.3-proxy-kubeconfig
+    title: "kube-proxy kubeconfig permissions (if present) are 600 or more restrictive"
+    target: /etc/kubernetes/proxy.conf
+    type: file
+    checks:
+      # Often absent (kube-proxy may use a ConfigMap instead of an on-disk kubeconfig);
+      # only evaluated when the file exists, so absence is not drift.
+      optional: true
+      mode_max: "0600"
+      owner: root
+      group: root
+
+  - id: cis-4.1.9
+    title: "kubelet config.yaml permissions are 600 or more restrictive, owned by root"
+    target: /var/lib/kubelet/config.yaml
+    type: file
+    checks:
+      exists: true
+      mode_max: "0600"
+      owner: root
+      group: root
+      content_hash: baseline
+
+  # --- 4.2 Kubelet runtime configuration (content of config.yaml) --------------
+  - id: cis-4.2.4-readonly-port
+    title: "kubelet readOnlyPort is disabled (0)"
+    target: /var/lib/kubelet/config.yaml
+    type: file
+    checks:
+      content_match:
+        - path: readOnlyPort
+          equals: 0
+
+  - id: cis-4.2.1-anonymous-auth
+    title: "kubelet anonymous auth is disabled"
+    target: /var/lib/kubelet/config.yaml
+    type: file
+    checks:
+      content_match:
+        - path: authentication.anonymous.enabled
+          equals: false
+
+  - id: cis-4.2.2-authorization-mode
+    title: "kubelet authorization mode is not AlwaysAllow"
+    target: /var/lib/kubelet/config.yaml
+    type: file
+    checks:
+      content_match:
+        - path: authorization.mode
+          equals: Webhook
+
+  # --- 1.1 Control plane node configuration files (present on kind control-plane)
+  - id: cis-1.1.1-apiserver-manifest
+    title: "kube-apiserver static pod manifest permissions 600 or more restrictive"
+    target: /etc/kubernetes/manifests/kube-apiserver.yaml
+    type: file
+    checks:
+      exists: true
+      mode_max: "0600"
+      owner: root
+      group: root
+      content_hash: baseline
+
+  - id: drift-static-manifests
+    title: "no unexpected static pod manifests in /etc/kubernetes/manifests"
+    target: /etc/kubernetes/manifests/
+    type: dir
+    checks:
+      allowed_children:
+        - kube-apiserver.yaml
+        - kube-controller-manager.yaml
+        - kube-scheduler.yaml
+        - etcd.yaml
+
+  - id: cis-1.1.19-pki-dir-ownership
+    title: "Kubernetes PKI directory is owned by root:root"
+    target: /etc/kubernetes/pki
+    type: dir
+    checks:
+      exists: true
+      owner: root
+      group: root

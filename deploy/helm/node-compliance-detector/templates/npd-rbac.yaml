@@ -1,0 +1,50 @@
+{{- if .Values.npd.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "node-compliance-detector.npd.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "node-compliance-detector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: npd
+{{- with .Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "node-compliance-detector.fullname" . }}-npd
+  labels:
+    {{- include "node-compliance-detector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: npd
+rules:
+  # Read the node and set the compliance condition on it.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["nodes/status"]
+    verbs: ["patch", "update"]
+  # Emit Events for drift transitions.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "node-compliance-detector.fullname" . }}-npd
+  labels:
+    {{- include "node-compliance-detector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: npd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "node-compliance-detector.fullname" . }}-npd
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "node-compliance-detector.npd.name" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

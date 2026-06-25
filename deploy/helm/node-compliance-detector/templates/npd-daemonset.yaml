@@ -1,0 +1,76 @@
+{{- if .Values.npd.enabled }}
+{{- $statusDir := .Values.detector.statusFile | default "/var/lib/node-compliance/status" | dir -}}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "node-compliance-detector.npd.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "node-compliance-detector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: npd
+spec:
+  selector:
+    matchLabels:
+      {{- include "node-compliance-detector.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: npd
+  template:
+    metadata:
+      labels:
+        {{- include "node-compliance-detector.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: npd
+    spec:
+      serviceAccountName: {{ include "node-compliance-detector.npd.name" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: node-problem-detector
+          image: {{ .Values.npd.image }}
+          imagePullPolicy: {{ .Values.npd.imagePullPolicy }}
+          command:
+            - /node-problem-detector
+            - --config.custom-plugin-monitor=/config/compliance-monitor.json
+            - --hostname-override=$(NODE_NAME)
+            - --prometheus-address=0.0.0.0
+            - --prometheus-port={{ .Values.npd.prometheusPort }}
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: COMPLIANCE_STATUS_FILE
+              value: {{ .Values.detector.statusFile | quote }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.npd.prometheusPort }}
+          {{- with .Values.npd.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: plugin
+              mountPath: /config
+              readOnly: true
+            # The detector writes its verdict here; NPD's plugin reads it (read-only).
+            - name: compliance-status
+              mountPath: {{ $statusDir }}
+              readOnly: true
+      volumes:
+        - name: plugin
+          configMap:
+            name: {{ include "node-compliance-detector.fullname" . }}-npd-plugin
+            defaultMode: 0755
+        - name: compliance-status
+          hostPath:
+            path: {{ $statusDir }}
+            type: DirectoryOrCreate
+{{- end }}

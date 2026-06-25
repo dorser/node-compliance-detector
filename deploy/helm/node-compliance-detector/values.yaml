@@ -1,0 +1,121 @@
+# Default values for node-compliance-detector.
+# This is a YAML-formatted file. Values can be overridden with --set or -f.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Detector container image.
+image:
+  repository: ghcr.io/dorser/node-compliance-detector
+  # Image tag. Leave empty to use the chart's appVersion.
+  tag: latest
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Tolerations applied to every DaemonSet so the detector and NPD run on all nodes,
+# including tainted control-plane nodes.
+tolerations:
+  - operator: Exists
+
+nodeSelector: {}
+affinity: {}
+
+# Annotations added to detector pods (defaults wire up Prometheus scraping).
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/path: /metrics
+
+detector:
+  # Port for /metrics, /status, /healthz and /readyz.
+  metricsPort: 9101
+  # Log format: json or text.
+  logFormat: json
+  # Attribute each change to the process that made it via the embedded fsnotify
+  # gadget (eBPF). Set false for detection-only (no actor attribution).
+  enrichActor: true
+  # Where the detector writes its verdict for Node Problem Detector to read. This is
+  # the detector's own writable storage, never a monitored path.
+  statusFile: /var/lib/node-compliance/status
+  # Extra args appended verbatim to the detector command line.
+  extraArgs: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: "1"
+      memory: 256Mi
+  # securityContext for the detector container. eBPF program loading/attachment
+  # requires broad privileges; for a tighter profile replace `privileged` with the
+  # capabilities BPF, PERFMON, SYS_ADMIN, SYS_RESOURCE plus seccomp settings.
+  securityContext:
+    privileged: true
+  # Host directories bind-mounted READ-ONLY so the detector can read monitored files.
+  # Each entry's path is mounted at the same path inside the container (the detector
+  # watches absolute node paths). Add entries here if your policy references files
+  # outside these trees.
+  hostMounts:
+    - name: etc-kubernetes
+      path: /etc/kubernetes
+    - name: var-lib-kubelet
+      path: /var/lib/kubelet
+    - name: etc-systemd
+      path: /etc/systemd
+
+# Embedded Inspektor Gadget fsnotify gadget used for actor attribution.
+gadget:
+  # Gadget image reference (used as the OCI name even when loaded from the archive).
+  image: ghcr.io/inspektor-gadget/gadget/fsnotify:v0.52.0
+  # Path inside the detector image to the bundled gadget OCI archive (built with
+  # `make image-bundled`). Lets actor enrichment work offline / without a registry.
+  # Set to "" to pull the gadget from a registry at runtime instead.
+  archive: /usr/local/share/node-compliance/fsnotify.tar
+  # When the bundled archive is absent, pull the gadget from a registry instead of
+  # disabling enrichment. The pull keeps cosign signature verification enabled. Left
+  # false so a missing archive fails closed rather than loading unverified eBPF.
+  allowRegistryPull: false
+
+# Compliance policy evaluated against file-change events. Leave null to use the
+# chart's bundled CIS Kubernetes node policy (files/cis-k8s-node.yaml). Set to inline
+# YAML (a string) to override with your own policy.
+policy: null
+
+# Node Problem Detector integration: deploys an NPD DaemonSet with a custom plugin
+# monitor that reads the detector's status file and publishes the NodeComplianceDrift
+# NodeCondition (and Events). Disable to run the detector standalone.
+npd:
+  enabled: true
+  image: registry.k8s.io/node-problem-detector/node-problem-detector:v0.8.20
+  imagePullPolicy: IfNotPresent
+  # NodeCondition type published for compliance drift.
+  conditionType: NodeComplianceDrift
+  # How often NPD invokes the plugin (re-evaluates the status file).
+  invokeInterval: 15s
+  # Prometheus metrics port exposed by NPD.
+  prometheusPort: 20257
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+# Optional NetworkPolicy restricting who can reach the detector's metrics/status port
+# (which exposes node compliance posture, findings, and actor process identity). Off by
+# default. When enabled, ingress to the metrics port is allowed only from the peers in
+# metricsAllowedFrom; an empty list denies all ingress to the port.
+#
+# NOTE: depending on your CNI, a restrictive policy may also block kubelet liveness/
+# readiness probes (they originate from the node). If your CNI enforces NetworkPolicy on
+# probe traffic, add a peer that permits it (e.g. an ipBlock for your node/pod CIDR).
+networkPolicy:
+  enabled: false
+  metricsAllowedFrom: []
+    # - namespaceSelector:
+    #     matchLabels:
+    #       kubernetes.io/metadata.name: monitoring
+    # - podSelector:
+    #     matchLabels:
+    #       app.kubernetes.io/name: prometheus

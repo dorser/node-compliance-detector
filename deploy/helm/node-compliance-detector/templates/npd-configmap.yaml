@@ -1,0 +1,73 @@
+{{- if .Values.npd.enabled }}
+# Custom plugin monitor for Node Problem Detector: the plugin script reads the
+# detector's status file and the monitor config maps its exit code to the
+# {{ .Values.npd.conditionType }} NodeCondition.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "node-compliance-detector.fullname" . }}-npd-plugin
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "node-compliance-detector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: npd
+data:
+  check-compliance.sh: |
+    #!/bin/sh
+    # NPD custom plugin. Reads the detector's status file and reports the node
+    # compliance verdict: exit 0 = compliant (condition False), exit 1 = drift or
+    # unknown (condition True). stdout becomes the NodeCondition message.
+    STATUS_FILE="${COMPLIANCE_STATUS_FILE:-{{ .Values.detector.statusFile }}}"
+
+    if [ ! -f "$STATUS_FILE" ]; then
+      echo "compliance status file missing (detector not running?)"
+      exit 1
+    fi
+
+    status="$(head -n1 "$STATUS_FILE")"
+    drifted="$(grep '^drifted=' "$STATUS_FILE" | cut -d= -f2-)"
+
+    case "$status" in
+      compliant)
+        echo "node files match the compliance policy"
+        exit 0
+        ;;
+      drifted)
+        echo "compliance drift: ${drifted}"
+        exit 1
+        ;;
+      *)
+        echo "compliance status ${status:-unknown}"
+        exit 1
+        ;;
+    esac
+
+  compliance-monitor.json: |
+    {
+      "plugin": "custom",
+      "pluginConfig": {
+        "invoke_interval": "{{ .Values.npd.invokeInterval }}",
+        "timeout": "10s",
+        "max_output_length": 160,
+        "concurrency": 1,
+        "enable_message_change_based_condition_update": true
+      },
+      "source": "compliance-plugin-monitor",
+      "metricsReporting": true,
+      "conditions": [
+        {
+          "type": "{{ .Values.npd.conditionType }}",
+          "reason": "NodeCompliant",
+          "message": "node files match the compliance policy"
+        }
+      ],
+      "rules": [
+        {
+          "type": "permanent",
+          "condition": "{{ .Values.npd.conditionType }}",
+          "reason": "{{ .Values.npd.conditionType }}",
+          "path": "/config/check-compliance.sh",
+          "timeout": "10s"
+        }
+      ]
+    }
+{{- end }}

@@ -1,0 +1,28 @@
+node-compliance-detector is installed in namespace "{{ .Release.Namespace }}".
+
+Detector DaemonSet:  {{ include "node-compliance-detector.fullname" . }}
+Policy ConfigMap:    {{ include "node-compliance-detector.fullname" . }}-policy
+{{- if .Values.npd.enabled }}
+Node Problem Detector: {{ include "node-compliance-detector.npd.name" . }} (publishes the {{ .Values.npd.conditionType }} NodeCondition)
+{{- else }}
+Node Problem Detector: disabled (set npd.enabled=true to publish the NodeCondition)
+{{- end }}
+
+1. Wait for the detector to be ready:
+
+   kubectl -n {{ .Release.Namespace }} rollout status ds/{{ include "node-compliance-detector.fullname" . }}
+
+2. Inspect the current compliance verdict:
+
+   kubectl -n {{ .Release.Namespace }} port-forward ds/{{ include "node-compliance-detector.fullname" . }} {{ .Values.detector.metricsPort }}:{{ .Values.detector.metricsPort }} &
+   curl -s localhost:{{ .Values.detector.metricsPort }}/status | python3 -m json.tool
+{{ if .Values.npd.enabled }}
+3. Watch the {{ .Values.npd.conditionType }} NodeCondition:
+
+   kubectl get nodes -o json | \
+     python3 -c 'import sys,json;[print(n["metadata"]["name"], [(c["type"],c["status"],c.get("message","")) for c in n.get("status",{}).get("conditions",[]) if c["type"]=="{{ .Values.npd.conditionType }}"]) for n in json.load(sys.stdin)["items"]]'
+{{- end }}
+
+To override the compliance policy, pass your own YAML:
+
+   helm upgrade {{ .Release.Name }} <chart> --set-file policy=my-policy.yaml

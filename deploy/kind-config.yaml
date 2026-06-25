@@ -1,0 +1,12 @@
+# kind cluster for the node-compliance-detector demo.
+#
+# A single kubeadm-based node is enough: it has the worker-node kubelet files
+# (/var/lib/kubelet/config.yaml) and the control-plane files
+# (/etc/kubernetes/manifests, /etc/kubernetes/pki) that the CIS policy targets.
+#
+#   kind create cluster --name compliance --config deploy/kind-config.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: compliance
+nodes:
+  - role: control-plane
