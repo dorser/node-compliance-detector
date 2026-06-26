@@ -130,6 +130,12 @@ func (w *Watcher) ReconcileWatches() {
 	if w.closed {
 		return
 	}
+	w.reconcileWatchesLocked()
+}
+
+// reconcileWatchesLocked arms a watch for every currently-existing target. Caller must
+// hold w.mu.
+func (w *Watcher) reconcileWatchesLocked() {
 	for p := range w.dirTargets {
 		w.ensureWatchLocked(p)
 	}
@@ -138,6 +144,51 @@ func (w *Watcher) ReconcileWatches() {
 			w.ensureWatchLocked(p)
 		}
 	}
+}
+
+// SetTargets replaces the watched target set (e.g. after a policy hot-reload). Watches
+// for targets that are no longer present are released along with any pending debounce
+// state; watches for newly-added targets are armed. It is safe to call while Run is
+// active.
+func (w *Watcher) SetTargets(targets []Target) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
+	newAll := make(map[string]struct{}, len(targets))
+	newDir := make(map[string]struct{})
+	newFile := make(map[string]struct{})
+	for _, t := range targets {
+		p := filepath.Clean(t.Path)
+		newAll[p] = struct{}{}
+		if t.IsDir {
+			newDir[p] = struct{}{}
+		} else {
+			newFile[p] = struct{}{}
+		}
+	}
+	// Disarm watches and clear pending state for targets that were removed.
+	for p := range w.targets {
+		if _, keep := newAll[p]; keep {
+			continue
+		}
+		if wd, ok := w.pathToWd[p]; ok {
+			_, _ = unix.InotifyRmWatch(w.fd, uint32(wd))
+			delete(w.wdToPath, wd)
+			delete(w.pathToWd, p)
+		}
+		if t, ok := w.timers[p]; ok {
+			t.Stop()
+			delete(w.timers, p)
+		}
+		delete(w.pendingOp, p)
+		delete(w.pendingAt, p)
+	}
+	w.targets = newAll
+	w.dirTargets = newDir
+	w.fileTargets = newFile
+	w.reconcileWatchesLocked()
 }
 
 // ensureWatchLocked (re)arms the inotify watch for path and reconciles the wd->path

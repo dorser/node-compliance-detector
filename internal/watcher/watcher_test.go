@@ -372,3 +372,55 @@ func TestReconcileRepairsReplacedInode(t *testing.T) {
 		t.Error("stale wd should have been pruned from wdToPath")
 	}
 }
+
+func TestSetTargetsAddsAndRemoves(t *testing.T) {
+	// A policy hot-reload changes the watched set: SetTargets must disarm dropped
+	// targets and arm new ones, taking effect on the live watcher.
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.yaml")
+	b := filepath.Join(dir, "b.yaml")
+	if err := os.WriteFile(a, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b, []byte("b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := New([]Target{{Path: a}}, 20*time.Millisecond, 300*time.Millisecond, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	go w.Run(stop)
+	defer close(stop)
+
+	w.SetTargets([]Target{{Path: b}}) // drop a, add b
+
+	w.mu.Lock()
+	_, aWatched := w.pathToWd[a]
+	_, bWatched := w.pathToWd[b]
+	w.mu.Unlock()
+	if aWatched {
+		t.Error("target a should be disarmed after SetTargets dropped it")
+	}
+	if !bWatched {
+		t.Error("target b should be armed after SetTargets added it")
+	}
+
+	// The newly-added target fires.
+	if err := os.WriteFile(b, []byte("b2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ev, ok := waitEvent(t, w, 2*time.Second); !ok || ev.Target != b {
+		t.Fatalf("expected an event for the added target b, got ok=%v ev=%+v", ok, ev)
+	}
+
+	// The dropped target no longer fires.
+	for i := 0; i < 5; i++ {
+		_ = os.Chmod(a, 0o644)
+		_ = os.Chmod(a, 0o600)
+	}
+	if ev, ok := waitEvent(t, w, 400*time.Millisecond); ok && ev.Target == a {
+		t.Fatalf("change to removed target a was still reported: %+v", ev)
+	}
+}
