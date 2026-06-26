@@ -1,0 +1,97 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: compliancepolicies.compliance.dorser.dev
+spec:
+  group: compliance.dorser.dev
+  scope: Namespaced
+  names:
+    kind: CompliancePolicy
+    listKind: CompliancePolicyList
+    plural: compliancepolicies
+    singular: compliancepolicy
+    shortNames:
+      - cpol
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - name: Standard
+          type: string
+          jsonPath: .spec.metadata.standard
+        - name: Version
+          type: string
+          jsonPath: .spec.metadata.version
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: CompliancePolicy declares node-local files and the state they must
+            be in. The node detector watches the targets and re-evaluates the whole policy
+            whenever this resource changes.
+          properties:
+            spec:
+              type: object
+              required:
+                - rules
+              properties:
+                metadata:
+                  type: object
+                  description: Informational labels (e.g. standard, version, coverage).
+                  additionalProperties:
+                    type: string
+                rules:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required:
+                      - id
+                      - target
+                    properties:
+                      id:
+                        type: string
+                        minLength: 1
+                      title:
+                        type: string
+                      target:
+                        type: string
+                        pattern: "^/"
+                      type:
+                        type: string
+                        enum:
+                          - file
+                          - dir
+                      checks:
+                        type: object
+                        properties:
+                          exists:
+                            type: boolean
+                          optional:
+                            type: boolean
+                          mode_max:
+                            type: string
+                          owner:
+                            type: string
+                          group:
+                            type: string
+                          content_hash:
+                            type: string
+                          content_match:
+                            type: array
+                            items:
+                              type: object
+                              required:
+                                - path
+                              properties:
+                                path:
+                                  type: string
+                                equals:
+                                  x-kubernetes-preserve-unknown-fields: true
+                          allowed_children:
+                            type: array
+                            items:
+                              type: string

@@ -1,0 +1,18 @@
+{{- if eq .Values.policy.source "crd" }}
+{{- $doc := .Values.policy.document | default (.Files.Get "files/cis-k8s-node.yaml") | fromYaml }}
+apiVersion: compliance.dorser.dev/v1alpha1
+kind: CompliancePolicy
+metadata:
+  name: {{ .Values.policy.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "node-compliance-detector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: detector
+spec:
+  {{- with $doc.metadata }}
+  metadata:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- toYaml $doc.rules | nindent 4 }}
+{{- end }}

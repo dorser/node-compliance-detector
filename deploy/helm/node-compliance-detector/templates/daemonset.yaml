@@ -48,7 +48,14 @@ spec:
           image: {{ include "node-compliance-detector.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
+            {{- if eq .Values.policy.source "crd" }}
+            # Hot-reloadable policy from the CompliancePolicy custom resource.
+            - --policy-source=crd
+            - --policy-name={{ .Values.policy.name }}
+            {{- else }}
+            - --policy-source=file
             - --policy=/etc/node-compliance/policy.yaml
+            {{- end }}
             - --metrics-addr=:{{ .Values.detector.metricsPort }}
             - --log-format={{ .Values.detector.logFormat }}
             - --enrich-actor={{ .Values.detector.enrichActor }}
@@ -73,6 +80,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
           ports:
             - name: metrics
               containerPort: {{ .Values.detector.metricsPort }}
@@ -111,9 +122,11 @@ spec:
               mountPath: {{ .path }}
               readOnly: true
             {{- end }}
+            {{- if eq .Values.policy.source "configmap" }}
             - name: policy
               mountPath: /etc/node-compliance
               readOnly: true
+            {{- end }}
             # The detector's own writable storage for the status file (NOT a monitored
             # path), so writing it never triggers an inotify event.
             - name: compliance-status
@@ -133,9 +146,11 @@ spec:
             path: {{ .path }}
             type: Directory
         {{- end }}
+        {{- if eq .Values.policy.source "configmap" }}
         - name: policy
           configMap:
             name: {{ include "node-compliance-detector.fullname" . }}-policy
+        {{- end }}
         - name: compliance-status
           hostPath:
             path: {{ $statusDir }}

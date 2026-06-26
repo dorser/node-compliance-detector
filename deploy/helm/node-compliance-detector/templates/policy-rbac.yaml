@@ -1,0 +1,33 @@
+{{- if eq .Values.policy.source "crd" }}
+# Scoped, read-only access for the detector to watch its CompliancePolicy (the only
+# Kubernetes API access the detector has).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "node-compliance-detector.fullname" . }}-policy-reader
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "node-compliance-detector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: detector
+rules:
+  - apiGroups: ["compliance.dorser.dev"]
+    resources: ["compliancepolicies"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "node-compliance-detector.fullname" . }}-policy-reader
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "node-compliance-detector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: detector
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "node-compliance-detector.fullname" . }}-policy-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "node-compliance-detector.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -76,10 +76,19 @@ gadget:
   # false so a missing archive fails closed rather than loading unverified eBPF.
   allowRegistryPull: false
 
-# Compliance policy evaluated against file-change events. Leave null to use the
-# chart's bundled CIS Kubernetes node policy (files/cis-k8s-node.yaml). Set to inline
-# YAML (a string) to override with your own policy.
-policy: null
+# Compliance policy. The detector can read it from a hot-reloadable CompliancePolicy
+# custom resource (managed control plane) or from a ConfigMap.
+policy:
+  # "crd": deploy a CompliancePolicy custom resource the detector watches and
+  # hot-reloads (re-evaluating the whole policy on every change). "configmap": deliver
+  # the policy as a ConfigMap loaded once at startup.
+  source: crd
+  # Name of the CompliancePolicy custom resource (crd source).
+  name: node-compliance
+  # Inline policy document (YAML: metadata + rules). Leave null to use the chart's
+  # bundled CIS Kubernetes node policy (files/cis-k8s-node.yaml). Override with
+  # --set-file policy.document=my-policy.yaml.
+  document: null
 
 # Node Problem Detector integration: deploys an NPD DaemonSet with a custom plugin
 # monitor that reads the detector's status file and publishes the NodeComplianceDrift

@@ -1,7 +1,11 @@
 node-compliance-detector is installed in namespace "{{ .Release.Namespace }}".
 
 Detector DaemonSet:  {{ include "node-compliance-detector.fullname" . }}
+{{- if eq .Values.policy.source "crd" }}
+Policy (hot-reload): CompliancePolicy/{{ .Values.policy.name }}  (kubectl -n {{ .Release.Namespace }} get cpol)
+{{- else }}
 Policy ConfigMap:    {{ include "node-compliance-detector.fullname" . }}-policy
+{{- end }}
 {{- if .Values.npd.enabled }}
 Node Problem Detector: {{ include "node-compliance-detector.npd.name" . }} (publishes the {{ .Values.npd.conditionType }} NodeCondition)
 {{- else }}
@@ -23,6 +27,16 @@ Node Problem Detector: disabled (set npd.enabled=true to publish the NodeConditi
      python3 -c 'import sys,json;[print(n["metadata"]["name"], [(c["type"],c["status"],c.get("message","")) for c in n.get("status",{}).get("conditions",[]) if c["type"]=="{{ .Values.npd.conditionType }}"]) for n in json.load(sys.stdin)["items"]]'
 {{- end }}
 
+{{- if eq .Values.policy.source "crd" }}
+Edit the policy live (the detector re-evaluates the whole policy on change):
+
+   kubectl -n {{ .Release.Namespace }} edit compliancepolicy {{ .Values.policy.name }}
+
+Or override the bundled policy at install time:
+
+   helm upgrade {{ .Release.Name }} <chart> --set-file policy.document=my-policy.yaml
+{{- else }}
 To override the compliance policy, pass your own YAML:
 
-   helm upgrade {{ .Release.Name }} <chart> --set-file policy=my-policy.yaml
+   helm upgrade {{ .Release.Name }} <chart> --set-file policy.document=my-policy.yaml
+{{- end }}
