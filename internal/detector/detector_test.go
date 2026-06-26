@@ -140,3 +140,60 @@ func TestServeDetectsChange(t *testing.T) {
 	}
 	t.Fatal("Serve did not report drift after chmod")
 }
+
+func TestApplyPolicyReloadReevaluates(t *testing.T) {
+	// A hot-reload must prune rules that no longer exist, evaluate the new ones in
+	// full, recompute the node verdict, and update the derived watch targets.
+	prober := &mutableProber{state: map[string]engine.FileState{
+		"/a": {Path: "/a", Exists: true, Mode: 0o644}, // drifts ModeMax 0600
+		"/b": {Path: "/b", Exists: true, Mode: 0o600}, // compliant
+	}}
+	store := state.New()
+	reporter := report.NewReporter(slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	p1 := &policy.Policy{Rules: []policy.Rule{
+		{ID: "rule-a", Target: "/a", Type: policy.TargetFile, Checks: policy.Checks{ModeMax: "0600"}},
+	}}
+	coord := New(p1, engine.New(prober), store, reporter, Options{})
+
+	coord.Baseline()
+	if store.NodeStatus() != engine.StatusDrifted {
+		t.Fatalf("baseline node status = %s, want drifted (/a is 0644)", store.NodeStatus())
+	}
+	if got := coord.Targets(); len(got) != 1 || got[0].Path != "/a" {
+		t.Fatalf("initial targets = %+v, want [/a]", got)
+	}
+
+	p2 := &policy.Policy{Rules: []policy.Rule{
+		{ID: "rule-b", Target: "/b", Type: policy.TargetFile, Checks: policy.Checks{ModeMax: "0600"}},
+	}}
+	coord.applyPolicy(p2, nil)
+
+	if _, ok := store.Get("rule-a"); ok {
+		t.Error("rule-a should be pruned from the store after reload")
+	}
+	if _, ok := store.Get("rule-b"); !ok {
+		t.Error("rule-b should be evaluated after reload")
+	}
+	if store.NodeStatus() != engine.StatusCompliant {
+		t.Errorf("node status = %s, want compliant after reload (/b is 0600)", store.NodeStatus())
+	}
+	if got := coord.Targets(); len(got) != 1 || got[0].Path != "/b" {
+		t.Errorf("targets after reload = %+v, want [/b]", got)
+	}
+}
+
+func TestRequestReloadKeepsLatest(t *testing.T) {
+	coord, _ := testCoordinator(t, &mutableProber{state: map[string]engine.FileState{}}, nil)
+	p1 := &policy.Policy{Rules: []policy.Rule{{ID: "x", Target: "/x", Checks: policy.Checks{ModeMax: "0600"}}}}
+	p2 := &policy.Policy{Rules: []policy.Rule{{ID: "y", Target: "/y", Checks: policy.Checks{ModeMax: "0600"}}}}
+	coord.RequestReload(p1)
+	coord.RequestReload(p2) // must replace the still-pending p1
+	if got := <-coord.reloadCh; got != p2 {
+		t.Error("expected the latest policy (p2) to be pending")
+	}
+	select {
+	case <-coord.reloadCh:
+		t.Error("only the latest policy should be queued")
+	default:
+	}
+}

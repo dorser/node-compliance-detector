@@ -57,8 +57,32 @@ type Coordinator struct {
 	actor    ActorResolver
 	sink     NodeStatusSink
 
+	// reloadCh carries a new policy from an out-of-band source (e.g. a CRD informer)
+	// to the Serve goroutine, which applies it. Only the latest pending policy is kept.
+	reloadCh chan *policy.Policy
+
 	mu       sync.Mutex
 	nodeStat engine.Status
+}
+
+// indexPolicy groups a policy's rules by cleaned target path and derives the
+// deduplicated watch target set.
+func indexPolicy(pol *policy.Policy) (map[string][]policy.Rule, []watcher.Target) {
+	rulesByTarget := make(map[string][]policy.Rule)
+	var targets []watcher.Target
+	seen := make(map[string]bool)
+	for _, r := range pol.Rules {
+		key := filepath.Clean(r.Target)
+		rulesByTarget[key] = append(rulesByTarget[key], r)
+		if !seen[key] {
+			seen[key] = true
+			targets = append(targets, watcher.Target{
+				Path:  key,
+				IsDir: r.ResolvedType() == policy.TargetDir,
+			})
+		}
+	}
+	return rulesByTarget, targets
 }
 
 // New builds a Coordinator for the given policy. The evaluator may be nil, in which
@@ -76,29 +100,17 @@ func New(pol *policy.Policy, eval *engine.Evaluator, store *state.Store, reporte
 	}
 
 	c := &Coordinator{
-		pol:           pol,
-		rulesByTarget: make(map[string][]policy.Rule),
-		eval:          eval,
-		store:         store,
-		reporter:      reporter,
-		log:           log,
-		actor:         opts.ActorResolver,
-		sink:          opts.StatusSink,
-		nodeStat:      engine.StatusUnknown,
+		pol:      pol,
+		eval:     eval,
+		store:    store,
+		reporter: reporter,
+		log:      log,
+		actor:    opts.ActorResolver,
+		sink:     opts.StatusSink,
+		nodeStat: engine.StatusUnknown,
+		reloadCh: make(chan *policy.Policy, 1),
 	}
-
-	seen := make(map[string]bool)
-	for _, r := range pol.Rules {
-		key := filepath.Clean(r.Target)
-		c.rulesByTarget[key] = append(c.rulesByTarget[key], r)
-		if !seen[key] {
-			seen[key] = true
-			c.targets = append(c.targets, watcher.Target{
-				Path:  key,
-				IsDir: r.ResolvedType() == policy.TargetDir,
-			})
-		}
-	}
+	c.rulesByTarget, c.targets = indexPolicy(pol)
 	return c
 }
 
@@ -137,11 +149,53 @@ func (c *Coordinator) Serve(ctx context.Context, w *watcher.Watcher, rescanInter
 			c.OnOverflow()
 			w.ReconcileWatches()
 			c.Rescan()
+		case pol := <-c.reloadCh:
+			c.applyPolicy(pol, w)
 		case <-rescan:
 			w.ReconcileWatches()
 			c.Rescan()
 		}
 	}
+}
+
+// RequestReload asks the coordinator to switch to a new (already-validated) policy. It
+// is safe to call from another goroutine (e.g. a CRD informer); the swap and full
+// re-evaluation happen on the Serve goroutine. If reloads arrive faster than they are
+// applied, only the most recent policy is kept.
+func (c *Coordinator) RequestReload(pol *policy.Policy) {
+	for {
+		select {
+		case c.reloadCh <- pol:
+			return
+		default:
+			select {
+			case <-c.reloadCh: // discard the stale pending policy and retry
+			default:
+			}
+		}
+	}
+}
+
+// applyPolicy swaps in a new policy: it rebuilds the rule index, reconciles the
+// watcher's target set, forgets state for rules that no longer exist, and runs a full
+// re-evaluation so the verdict reflects the new policy in its entirety. It runs on the
+// Serve goroutine (or synchronously in tests).
+func (c *Coordinator) applyPolicy(pol *policy.Policy, w *watcher.Watcher) {
+	c.pol = pol
+	c.rulesByTarget, c.targets = indexPolicy(pol)
+	ids := make(map[string]struct{}, len(pol.Rules))
+	for _, r := range pol.Rules {
+		ids[r.ID] = struct{}{}
+	}
+	c.store.Retain(ids)
+	if w != nil {
+		w.SetTargets(c.targets)
+	}
+	c.log.Info("policy reloaded",
+		slog.Int("rules", len(pol.Rules)),
+		slog.Int("targets", len(c.targets)),
+	)
+	c.Baseline()
 }
 
 // SetActorResolver sets the resolver used to attribute changes to a process. It is

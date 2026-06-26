@@ -101,3 +101,16 @@ func TestAggregateStatus(t *testing.T) {
 		t.Errorf("aggregate = %s, want drifted", AggregateStatus(results))
 	}
 }
+
+func TestRetain(t *testing.T) {
+	s := New()
+	s.Update(engine.RuleResult{RuleID: "a", Status: engine.StatusCompliant})
+	s.Update(engine.RuleResult{RuleID: "b", Status: engine.StatusDrifted})
+	s.Retain(map[string]struct{}{"b": {}})
+	if _, ok := s.Get("a"); ok {
+		t.Error("rule a should have been dropped by Retain")
+	}
+	if _, ok := s.Get("b"); !ok {
+		t.Error("rule b should have been retained")
+	}
+}

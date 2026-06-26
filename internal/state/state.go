@@ -31,6 +31,19 @@ func (s *Store) Update(r engine.RuleResult) (prev engine.RuleResult, existed boo
 	return prev, existed
 }
 
+// Retain drops results for any rule whose ID is not in keep. It is used on policy
+// reload so the store (and thus /status, metrics, and the node verdict) forgets rules
+// that are no longer part of the policy.
+func (s *Store) Retain(keep map[string]struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id := range s.results {
+		if _, ok := keep[id]; !ok {
+			delete(s.results, id)
+		}
+	}
+}
+
 // Get returns the latest result for a rule.
 func (s *Store) Get(id string) (engine.RuleResult, bool) {
 	s.mu.RLock()
