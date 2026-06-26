@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dorser/node-compliance-detector/internal/crd"
 	"github.com/dorser/node-compliance-detector/internal/detector"
 	"github.com/dorser/node-compliance-detector/internal/ig"
 	"github.com/dorser/node-compliance-detector/internal/npd"
@@ -36,7 +37,10 @@ func main() {
 }
 
 type config struct {
+	policySource            string
 	policyPath              string
+	policyName              string
+	policyNamespace         string
 	metricsAddr             string
 	statusFile              string
 	enrichActor             bool
@@ -67,13 +71,19 @@ func newRootCommand() *cobra.Command {
 		Args:         cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg.nodeName = os.Getenv("NODE_NAME")
+			if cfg.policyNamespace == "" {
+				cfg.policyNamespace = os.Getenv("POD_NAMESPACE")
+			}
 			return run(cmd.Context(), cfg)
 		},
 	}
 	cmd.CompletionOptions.DisableDefaultCmd = true
 
 	f := cmd.Flags()
-	f.StringVar(&cfg.policyPath, "policy", "/etc/node-compliance/policy.yaml", "path to the compliance policy YAML")
+	f.StringVar(&cfg.policySource, "policy-source", "file", "where the policy comes from: file or crd (the CompliancePolicy custom resource, hot-reloaded)")
+	f.StringVar(&cfg.policyPath, "policy", "/etc/node-compliance/policy.yaml", "path to the compliance policy YAML (--policy-source=file)")
+	f.StringVar(&cfg.policyName, "policy-name", "node-compliance", "name of the CompliancePolicy to watch (--policy-source=crd)")
+	f.StringVar(&cfg.policyNamespace, "policy-namespace", "", "namespace of the CompliancePolicy to watch (--policy-source=crd; defaults to $POD_NAMESPACE)")
 	f.StringVar(&cfg.metricsAddr, "metrics-addr", ":9101", "address for the metrics/status/health HTTP server")
 	f.StringVar(&cfg.statusFile, "status-file", "", "if set, write the node verdict to this file for Node Problem Detector to read")
 	f.BoolVar(&cfg.enrichActor, "enrich-actor", true, "embed the Inspektor Gadget fsnotify gadget to attribute changes to a process")
@@ -95,11 +105,25 @@ func run(ctx context.Context, cfg *config) error {
 	}
 	slog.SetDefault(log)
 
-	pol, err := policy.Load(cfg.policyPath)
-	if err != nil {
-		return fmt.Errorf("load policy: %w", err)
+	// Determine the initial policy. With --policy-source=crd the policy is delivered by
+	// the CompliancePolicy informer (its initial list applies the active policy on
+	// startup), so the detector boots with an empty policy and is populated live.
+	var pol *policy.Policy
+	var err error
+	switch cfg.policySource {
+	case "crd":
+		pol = &policy.Policy{}
+		log.Info("policy source: CompliancePolicy CRD (hot-reload)",
+			slog.String("name", cfg.policyName), slog.String("namespace", cfg.policyNamespace))
+	case "file", "":
+		pol, err = policy.Load(cfg.policyPath)
+		if err != nil {
+			return fmt.Errorf("load policy: %w", err)
+		}
+		log.Info("policy loaded", slog.String("path", cfg.policyPath), slog.Int("rules", len(pol.Rules)))
+	default:
+		return fmt.Errorf("invalid --policy-source %q (want file or crd)", cfg.policySource)
 	}
-	log.Info("policy loaded", slog.String("path", cfg.policyPath), slog.Int("rules", len(pol.Rules)))
 
 	reg := prometheus.NewRegistry()
 	reporter := report.NewReporter(log, report.NewMetrics(reg))
@@ -113,10 +137,24 @@ func run(ctx context.Context, cfg *config) error {
 
 	// The watcher establishes the inotify watches; it must exist before the gadget so
 	// the gadget can be told the watcher's tracer-group and so its events (i_wd/name)
-	// can be resolved to paths.
+	// can be resolved to paths. With the CRD source it starts empty and SetTargets is
+	// driven by the first policy reload.
 	w, err := watcher.New(coord.Targets(), cfg.debounce, cfg.debounceMax, log)
 	if err != nil {
 		return fmt.Errorf("start watcher: %w", err)
+	}
+
+	// Watch the CompliancePolicy custom resource for live policy updates.
+	if cfg.policySource == "crd" {
+		informer, err := crd.NewInformer(cfg.policyNamespace, cfg.policyName, coord, log)
+		if err != nil {
+			return fmt.Errorf("start policy informer: %w", err)
+		}
+		go func() {
+			if err := informer.Run(ctx); err != nil {
+				log.Error("policy informer stopped", slog.Any("err", err))
+			}
+		}()
 	}
 
 	// Embed the Inspektor Gadget fsnotify gadget for actor attribution. It runs in the
@@ -140,7 +178,8 @@ func run(ctx context.Context, cfg *config) error {
 	}()
 	log.Info("serving metrics and status", slog.String("addr", cfg.metricsAddr))
 
-	// Establish the starting compliance state before watching for changes.
+	// Establish the starting compliance state before watching for changes. With the CRD
+	// source this is a no-op until the informer delivers the first policy.
 	coord.Baseline()
 
 	if err := coord.Serve(ctx, w, cfg.rescanInterval); err != nil {
