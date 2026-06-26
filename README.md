@@ -65,7 +65,8 @@ A single privileged DaemonSet runs one Go binary per node:
 
 ## Policy
 
-Policy is declarative YAML (`config/policy/cis-k8s-node.yaml`, delivered via ConfigMap).
+Policy is declarative YAML (`config/policy/cis-k8s-node.yaml`), delivered as a
+hot-reloadable `CompliancePolicy` custom resource (default) or a ConfigMap.
 Each rule targets a file or directory and asserts only what it declares:
 
 ```yaml
@@ -101,6 +102,27 @@ Supported checks: `exists`, `optional` (skip checks when the file is absent rath
 flagging it — for "if present, perms must be…" controls), `mode_max`, `owner`/`group`,
 `content_hash` (pinned hex or `baseline`), `content_match` (dotted YAML/JSON key
 equals), and `allowed_children` (directory allow-list).
+
+### Where the policy lives: CompliancePolicy CRD (hot-reload) or ConfigMap
+
+By default the policy is a **`CompliancePolicy` custom resource** (`compliance.dorser.dev/v1alpha1`)
+that the detector watches with a scoped, read-only informer. Editing it **hot-reloads the
+whole policy live** — the detector reconciles its inotify watches and re-evaluates *every*
+rule, with no pod restart:
+
+```bash
+kubectl -n node-compliance edit compliancepolicy node-compliance   # add/remove/retune rules
+kubectl -n node-compliance get cpol                                # STANDARD / VERSION columns
+```
+
+The CRD carries an OpenAPI schema, so the API server rejects malformed policies at apply
+time (e.g. a relative `target` or an unknown `type`) — validation the detector also runs.
+The same `config/policy/cis-k8s-node.yaml` document is rendered into the CR's `spec`.
+
+For an API-decoupled deployment, set `--set policy.source=configmap` to deliver the policy
+as a ConfigMap instead (loaded once at startup; no live reload, and the detector needs no
+API access). The detector binary selects the source with `--policy-source=crd|file`.
+
 
 ## Quickstart (kind)
 
@@ -246,7 +268,10 @@ the priority on the **evasion** (overflow/starvation) angle rather than resource
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--policy` | `/etc/node-compliance/policy.yaml` | Policy YAML path |
+| `--policy-source` | `file` | `crd` (watch the CompliancePolicy CR, hot-reloaded) or `file` |
+| `--policy` | `/etc/node-compliance/policy.yaml` | Policy YAML path (`--policy-source=file`) |
+| `--policy-name` | `node-compliance` | CompliancePolicy name to watch (`--policy-source=crd`) |
+| `--policy-namespace` | `$POD_NAMESPACE` | CompliancePolicy namespace (`--policy-source=crd`) |
 | `--metrics-addr` | `:9101` | HTTP address for metrics/status/health |
 | `--status-file` | `""` | If set, write the node verdict here for Node Problem Detector |
 | `--enrich-actor` | `true` | Embed the fsnotify gadget for actor attribution |
@@ -276,7 +301,9 @@ The chart (`deploy/helm/node-compliance-detector`) exposes these common values; 
 | `gadget.image` | `ghcr.io/inspektor-gadget/gadget/fsnotify:v0.52.0` | fsnotify gadget OCI image |
 | `gadget.archive` | `/usr/local/share/node-compliance/fsnotify.tar` | Bundled gadget tar (`""` = no archive) |
 | `gadget.allowRegistryPull` | `false` | If the archive is absent, pull (signature-verified) instead of failing closed |
-| `policy` | `null` | Inline policy YAML; `null` uses the chart's bundled CIS policy (override with `--set-file policy=…`) |
+| `policy.source` | `crd` | `crd` (hot-reloadable CompliancePolicy CR) or `configmap` |
+| `policy.name` | `node-compliance` | CompliancePolicy resource name (crd source) |
+| `policy.document` | `null` | Inline policy YAML; `null` uses the chart's bundled CIS policy (override with `--set-file policy.document=…`) |
 | `npd.enabled` | `true` | Deploy Node Problem Detector + the `NodeComplianceDrift` plugin monitor |
 | `npd.invokeInterval` | `15s` | How often NPD re-reads the status file |
 | `npd.conditionType` | `NodeComplianceDrift` | NodeCondition type published for drift |
@@ -294,6 +321,7 @@ internal/ig/               embedded upstream fsnotify gadget enricher
 internal/state/            in-memory compliance state + aggregation
 internal/report/           JSON logs, Prometheus metrics, HTTP server
 internal/npd/              node status file sink for Node Problem Detector
+internal/crd/              CompliancePolicy CRD types + dynamic informer (hot-reload)
 config/policy/             canonical CIS node policy
 deploy/helm/               Helm chart (detector + Node Problem Detector)
 deploy/kind-config.yaml    kind cluster config

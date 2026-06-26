@@ -102,4 +102,40 @@ done
 [ "$ok" = "1" ] || fail "cis-4.1.5 did not recover to compliant"
 pass "recovery detected for cis-4.1.5"
 
+# If the policy is managed by a CompliancePolicy custom resource, assert that editing
+# it hot-reloads the whole policy live (no pod restart).
+if kubectl get crd compliancepolicies.compliance.dorser.dev >/dev/null 2>&1 \
+   && kubectl -n "${NS}" get compliancepolicy node-compliance >/dev/null 2>&1; then
+  info "testing CompliancePolicy hot-reload (no restart)"
+  before=$(kubectl -n "${NS}" get pod -l app.kubernetes.io/component=detector -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}')
+
+  # Append a rule that drifts (kubelet.conf is 0600, stricter max 0400).
+  kubectl -n "${NS}" patch compliancepolicy node-compliance --type=json \
+    -p '[{"op":"add","path":"/spec/rules/-","value":{"id":"e2e-hot-reload","title":"e2e hot reload probe","target":"/etc/kubernetes/kubelet.conf","type":"file","checks":{"mode_max":"0400"}}}]' >/dev/null
+  ok=0
+  for _ in $(seq 1 20); do
+    [ "$(rule_status e2e-hot-reload)" = "drifted" ] && { ok=1; break; }
+    sleep 1
+  done
+  [ "$ok" = "1" ] || fail "added rule did not appear after editing CompliancePolicy (hot-reload failed)"
+  pass "hot-reload: new rule evaluated live"
+
+  after=$(kubectl -n "${NS}" get pod -l app.kubernetes.io/component=detector -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}')
+  [ "${before}" = "${after}" ] || fail "detector restarted during hot-reload (restartCount ${before} -> ${after})"
+  pass "hot-reload applied without a pod restart"
+
+  # Remove the probe rule and assert it is pruned live.
+  idx=$(kubectl -n "${NS}" get compliancepolicy node-compliance -o json \
+    | python3 -c 'import sys,json;rs=json.load(sys.stdin)["spec"]["rules"];print(next(i for i,r in enumerate(rs) if r["id"]=="e2e-hot-reload"))')
+  kubectl -n "${NS}" patch compliancepolicy node-compliance --type=json \
+    -p "[{\"op\":\"remove\",\"path\":\"/spec/rules/${idx}\"}]" >/dev/null
+  ok=0
+  for _ in $(seq 1 20); do
+    [ "$(rule_status e2e-hot-reload)" = "missing" ] && { ok=1; break; }
+    sleep 1
+  done
+  [ "$ok" = "1" ] || fail "removed rule was not pruned after editing CompliancePolicy"
+  pass "hot-reload: removed rule pruned live"
+fi
+
 info "all e2e assertions passed"
